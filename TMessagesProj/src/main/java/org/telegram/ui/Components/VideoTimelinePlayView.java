@@ -527,6 +527,7 @@ public class VideoTimelinePlayView extends View {
     }
 
     public void destroy() {
+        releaseWave();
         hideCutMenu();
         synchronized (sync) {
             try {
@@ -562,6 +563,82 @@ public class VideoTimelinePlayView extends View {
     public boolean isDragging() {
         return pressedPlay || pressedCut >= 0;
     }
+
+    private boolean cutWorkspaceActive;
+    private final Paint audioInk = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private org.telegram.ui.Stories.recorder.FfmpegAudioWaveformLoader waveform;
+    private final short[] peaks = new short[480];
+    private int loadedPeaks, peakMax = 1, waveGeneration;
+    private String[] ticks;
+    private long tickLength = -1;
+
+    private void releaseWave() {
+        waveGeneration++;
+        if (waveform != null) waveform.destroy();
+        waveform = null;
+        loadedPeaks = 0;
+        peakMax = 1;
+    }
+
+    public void setCutWorkspace(boolean active) {
+        cutWorkspaceActive = active;
+        if (!active) {
+            hideCutMenu();
+            if (draft != null) cancelDraft();
+        } else if (waveform == null && sourcePath != null && videoLength >= 1000) {
+            final int generation = ++waveGeneration;
+            waveform = new org.telegram.ui.Stories.recorder.FfmpegAudioWaveformLoader(
+                    sourcePath, peaks.length, (data, len) -> {
+                if (waveGeneration != generation) return;
+                for (int i = 0; i < Math.min(data.length, len) && loadedPeaks < peaks.length; ++i) {
+                    peaks[loadedPeaks++] = data[i];
+                    peakMax = Math.max(peakMax, data[i]);
+                }
+                invalidate();
+            });
+        }
+        invalidate();
+    }
+
+    private String clockTime(long seconds) {
+        return String.format(java.util.Locale.US, "%d:%02d", seconds / 60, seconds % 60);
+    }
+
+    public String cutClockText() {
+        float now = Math.max(progressLeft, Math.min(progressRight, playProgress));
+        for (float[] r : cuts) {
+            now -= Math.max(0, Math.min(playProgress, Math.min(progressRight, r[1])) - Math.max(progressLeft, r[0]));
+        }
+        long total = Math.max(0, Math.round((progressRight - progressLeft - getCutLength()) * videoLength / 1000f));
+        return clockTime(Math.min(total, Math.max(0, (long)((now - progressLeft) * videoLength / 1000f)))) + " / " + clockTime(total);
+    }
+
+    private void drawCutWave(Canvas canvas) {
+        final float left = dp(22), span = getWidth() - 2 * left;
+        if (span <= 0) return;
+        if (tickLength != videoLength || ticks == null) {
+            ticks = new String[5];
+            tickLength = videoLength;
+            for (int i = 0; i <= 4; i++) ticks[i] = clockTime(Math.round(videoLength * i / 4000f));
+        }
+        audioInk.setColor(0xffa4b8cc);
+        audioInk.setTextSize(dp(10));
+        for (int i = 0; i <= 4; ++i) {
+            audioInk.setTextAlign(i == 0 ? Paint.Align.LEFT : i == 4 ? Paint.Align.RIGHT : Paint.Align.CENTER);
+            float x = left + span * i / 4;
+            canvas.drawText(ticks[i], x, dp(15), audioInk);
+        }
+        audioInk.setColor(0xff95aabd);
+        audioInk.setStrokeWidth(dpf2(1.2f));
+        int bars = Math.max(1, (int)(span / dpf2(2.1f)));
+        for (int i = 0; i < bars; i++) {
+            int index = i * peaks.length / bars;
+            float amp = dp(1) + (index < loadedPeaks ? dp(12) * peaks[index] / (float)peakMax : 0);
+            float x = left + span * i / bars;
+            canvas.drawLine(x, dp(38)-amp, x, dp(38)+amp, audioInk);
+        }
+    }
+
 
     private String sourcePath;
     private float[] draft, selected;
@@ -853,6 +930,16 @@ public class VideoTimelinePlayView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
+        if (cutWorkspaceActive) {
+            drawCutWave(canvas);
+            canvas.save();
+            canvas.translate(0, dp(50));
+        }
+        drawTimelineContent(canvas);
+        if (cutWorkspaceActive) canvas.restore();
+    }
+
+    private void drawTimelineContent(Canvas canvas) {
         final float px = dpf2(12);
         final float width = getMeasuredWidth() - px * 2;
         final float startX = px + dp(10) + (int) ((width - dp(10 * 2)) * progressLeft);
@@ -951,7 +1038,7 @@ public class VideoTimelinePlayView extends View {
         drawProgress(canvas, playProgress, 1f - loopT, whitePaint);
 
         if (!cuts.isEmpty() && currentMode == MODE_VIDEO) {
-            drawCuts(canvas, px, width, top, end);
+            drawCuts(canvas, px, width, cutWorkspaceActive ? -dp(27) : top, end);
         }
         if (isLivePhoto) {
             drawProgress(canvas, progressPreview, 1f, yellowPaint);
@@ -1064,8 +1151,8 @@ public class VideoTimelinePlayView extends View {
     private void drawProgress(Canvas canvas, float progress, float scale, Paint paint) {
         final float px = dpf2(12);
         final float width = getMeasuredWidth() - px * 2 - dp(2 * 10);
-        float top = dp(2);
-        float end = top + dp(4 + 38 + 4);
+        float top = cutWorkspaceActive ? -dp(27) : dp(2);
+        float end = dp(48);
 
         float h = end - top;
         top += h / 2f * (1f - scale);

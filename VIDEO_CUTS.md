@@ -16,9 +16,9 @@ The patched ChatActivity.java should have Git blob ID `df0e743a72e83107de3bf301e
 
 1. Download a video in a test channel where you can edit the post. Long-press the post and choose **Cut out a part**.
 2. Choose whether to keep a temporary local copy. Android can evict this cache.
-3. Pause at the unwanted section and tap the scissors. Drag the red handles, then tap ✓. Tap × to cancel a pending edit.
-4. Tap **Preview** above the timeline to review the remaining footage. Hold the scissors for exact times, waveform zoom, undo and redo.
-5. Check the duration summary before saving. The client renders and uploads a replacement video through the existing message edit flow.
+3. Pause at the unwanted section and tap **Cut**. Drag the red handles, then tap ✓. Tap × to cancel a pending edit.
+4. Tap **Preview** below the timeline to review the remaining footage. Hold **Cut** for exact times, waveform zoom, undo and redo.
+5. Tap the bottom ✓ and check the duration summary before saving. The client renders and uploads a replacement video through the existing message edit flow.
 
 ## Review case
 
