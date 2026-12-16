@@ -940,6 +940,28 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
     private ImageView mirrorItem;
     private ImageView rotateItem;
     private ImageView tuneItem;
+    private ImageView cutItem;
+    private android.widget.TextView cutPreviewButton;
+
+    private void updateCutPreviewButton() {
+        if (cutPreviewButton == null || videoTimelineViewContainer == null || videoTimelineView == null) return;
+        boolean shown = videoTimelineView.hasCuts() && sendPhotoType != SELECT_TYPE_AVATAR
+                && sendPhotoType != SELECT_TYPE_STICKER && !sendPhotoTypeIsGif;
+        ViewGroup.LayoutParams params = videoTimelineViewContainer.getLayoutParams();
+        int height = dp(shown ? 102 : 54);
+        if (params != null && params.height != height) {
+            params.height = height;
+            videoTimelineViewContainer.setLayoutParams(params);
+        }
+        boolean ready = shown && !videoTimelineView.pendingCut() && videoTimelineView.validOutput();
+        cutPreviewButton.setVisibility(ready ? View.VISIBLE : View.GONE);
+        if (ready) {
+            float kept = videoTimelineView.getRightProgress() - videoTimelineView.getLeftProgress() - videoTimelineView.getCutLength();
+            int seconds = Math.max(0, Math.round(kept * videoDuration / 1000f));
+            cutPreviewButton.setText("▶  " + getString(R.string.VideoCutPreviewAction) +
+                    String.format(java.util.Locale.US, "   %d:%02d", seconds / 60, seconds % 60));
+        }
+    }
     private MuteDrawable muteDrawable;
     private ImageView muteButton;
     private LivePhotoButton livePhotoButton;
@@ -1531,6 +1553,15 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                             progress = 0;
                         }
                         if (!inPreview && (currentEditMode != EDIT_MODE_NONE || videoTimelineViewContainer.getVisibility() == View.VISIBLE)) {
+                            final float cutEnd = videoTimelineView.getCutEndIfInside(progress);
+                            if (cutEnd >= 0) {
+                                if (cutEnd >= videoTimelineView.getRightProgress()) {
+                                    progress = videoTimelineView.getRightProgress();
+                                } else {
+                                    videoPlayer.seekTo((long) (cutEnd * getVideoDuration()));
+                                    progress = cutEnd;
+                                }
+                            }
                             if (progress >= videoTimelineView.getRightProgress()) {
                                 videoTimelineView.setProgress(videoTimelineView.getLeftProgress());
                                 videoPlayer.seekTo((int) (videoTimelineView.getLeftProgress() * getVideoDuration()));
@@ -6506,6 +6537,12 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 seekTo(progress);
             }
 
+            @Override
+            public void onCutsChanged() {
+                updateCutPreviewButton();
+                updateVideoInfo();
+            }
+
             private void seekTo(float progress) {
                 seekTo = (int) (videoDuration * progress);
                 if (SharedConfig.getDevicePerformanceClass() == SharedConfig.PERFORMANCE_CLASS_HIGH) {
@@ -6590,6 +6627,33 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         });
         videoTimelineViewContainer = new FrameLayout(parentActivity);
         videoTimelineViewContainer.setClipChildren(false);
+        cutPreviewButton = new android.widget.TextView(parentActivity);
+        cutPreviewButton.setGravity(Gravity.CENTER);
+        cutPreviewButton.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 15);
+        cutPreviewButton.setSingleLine(true);
+        cutPreviewButton.setTextColor(Color.WHITE);
+        cutPreviewButton.setPadding(dp(16), 0, dp(16), 0);
+        cutPreviewButton.setBackground(Theme.createRoundRectDrawable(dp(24), 0xe61c2e40));
+        cutPreviewButton.setVisibility(View.GONE);
+        ScaleStateListAnimator.apply(cutPreviewButton);
+        cutPreviewButton.setOnClickListener(v -> {
+            if (videoTimelineView.pendingCut()) {
+                videoTimelineView.reopenDraft();
+            } else if (videoTimelineView.previewCuts != null) {
+                videoTimelineView.previewCuts.run();
+            }
+        });
+        videoTimelineViewContainer.addView(cutPreviewButton, LayoutHelper.createFrame(
+                LayoutHelper.WRAP_CONTENT, 46, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        videoTimelineView.previewCuts = () -> {
+            if(videoPlayer==null || !videoTimelineView.validOutput())return;
+            float pos=videoTimelineView.getLeftProgress();
+            float next;
+            while((next=videoTimelineView.getCutEndIfInside(pos))>pos)pos=next;
+            videoPlayer.seekTo((long)(pos*getVideoDuration()));
+            manuallyPaused=false;
+            playVideoOrWeb();
+        };
         videoTimelineViewContainer.addView(videoTimelineView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 54, Gravity.LEFT | Gravity.BOTTOM));
         showVideoTimeline(false, false);
         containerView.addView(videoTimelineViewContainer, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 54, Gravity.LEFT | Gravity.BOTTOM, 0, 8, 0, 0));
@@ -7774,6 +7838,51 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             requestVideoPreview(1);
         });
 
+        cutItem = new ImageView(parentActivity);
+        cutItem.setScaleType(ImageView.ScaleType.CENTER);
+        cutItem.setImageResource(R.drawable.media_cut);
+        cutItem.setBackground(Theme.createInsetRoundRectDrawable(0x10FFFFFF, dp(22), dp(4), dp(6)));
+        cutItem.setVisibility(View.GONE);
+        itemsLayout.addView(cutItem, LayoutHelper.createLinear(48, 48));
+        cutItem.setOnLongClickListener(v -> {
+            if (!isCurrentVideo || videoPlayer == null) return false;
+            manuallyPaused=true;
+            pauseVideoOrWeb();
+            videoTimelineView.tools();
+            return true;
+        });
+        cutItem.setOnClickListener(v -> {
+            if(videoTimelineView.pendingCut()){videoTimelineView.reopenDraft();return;}
+            cancelStickerClippingMode();
+            if (isCaptionOpen() || !isCurrentVideo || !videoConvertSupported || videoPlayer == null) {
+                return;
+            }
+            if (isVideoPlaying()) {
+                manuallyPaused = true;
+                pauseVideoOrWeb();
+            }
+            final float progress = videoTimelineView.getProgress();
+            final int existing = videoTimelineView.getCutAt(progress);
+            if (tooltip == null) {
+                tooltip = new Tooltip(activity, containerView, 0xcc111111, Color.WHITE);
+            }
+            if (existing >= 0) {
+                videoTimelineView.removeCut(existing);
+                tooltip.setText(getString(R.string.VideoCutRestored));
+                tooltip.show(cutItem);
+                return;
+            }
+            final boolean firstCut = !videoTimelineView.hasCuts();
+            if (videoTimelineView.addCutAt(progress) < 0) {
+                tooltip.setText(getString(R.string.VideoCutNoRoom));
+                tooltip.show(cutItem);
+            } else if (firstCut) {
+                tooltip.setText("Hold ✂ for times, zoom, undo and preview");
+                tooltip.show(cutItem);
+            }
+        });
+        cutItem.setContentDescription(getString(R.string.AccDescrVideoCut));
+
         tuneItem = new ImageView(parentActivity);
         tuneItem.setScaleType(ImageView.ScaleType.CENTER);
         tuneItem.setImageResource(R.drawable.media_settings);
@@ -8112,6 +8221,31 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             return;
         }
         if (placeProvider != null && !doneButtonPressed) {
+            if (isCurrentVideo && videoTimelineView != null && videoTimelineView.hasCuts() && sendPhotoType != SELECT_TYPE_AVATAR) {
+                if(videoTimelineView.pendingCut()){
+                    videoTimelineView.reopenDraft();
+                    return;
+                }
+                if(!videoTimelineView.validOutput()){
+                    android.widget.Toast.makeText(parentActivity,"Keep at least 0.2 seconds of video",0).show();
+                    return;
+                }
+                if(!confirmed){
+                    manuallyPaused=true;
+                    pauseVideoOrWeb();
+                    PhotoViewerProvider provider=placeProvider;
+                    int index=currentIndex;
+                    new AlertDialog.Builder(parentActivity)
+                        .setTitle("Save video changes?")
+                        .setMessage(videoTimelineView.summary())
+                        .setNegativeButton("Cancel",null)
+                        .setPositiveButton("Save changes",(d,which)->{
+                            if(provider==placeProvider && index==currentIndex)
+                                sendPressed(notify,scheduleDate,scheduleRepeatPeriod,replace,forceDocument,true);
+                        }).show();
+                    return;
+                }
+            }
             if (sendPhotoType == SELECT_TYPE_AVATAR) {
                 if (!confirmed && setAvatarFor != null) {
                     String userName = "";
@@ -9814,7 +9948,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
     }
 
     private boolean hasCurrentVideoEdits(Object current) {
-        if (muteVideo || videoCutStart > 0 || videoCutEnd < 1f) {
+        if (muteVideo || videoCutStart > 0 || videoCutEnd < 1f || videoTimelineView != null && videoTimelineView.hasCuts()) {
             return true;
         }
         if (current instanceof MediaController.MediaEditState && ((MediaController.MediaEditState) current).coverPath != null) {
@@ -9901,6 +10035,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         videoEditedInfo.endTime = endTime;
         videoEditedInfo.start = videoCutStart;
         videoEditedInfo.end = videoCutEnd;
+        videoEditedInfo.cutRanges = videoTimelineView.getCutRangesUs(videoDuration);
         videoEditedInfo.compressQuality = selectedCompression;
         videoEditedInfo.rotationValue = rotationValue;
         videoEditedInfo.originalWidth = originalWidth;
@@ -15059,6 +15194,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                     float start = 0.0f;
                     float end = 1.0f;
                     int compressQuality = -1;
+                    long[] cutRanges = null;
+                    long cutRangesDurationUs = 0;
                     String coverPath = null;
                     TLRPC.Photo coverPhoto = null;
                     Object coverPhotoObject = null;
@@ -15069,6 +15206,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                             start = photoEntry.editedInfo.start;
                             end = photoEntry.editedInfo.end;
                             compressQuality = photoEntry.editedInfo.compressQuality;
+                            cutRanges = photoEntry.editedInfo.cutRanges;
+                            cutRangesDurationUs = photoEntry.editedInfo.originalDuration;
                             coverPath = photoEntry.coverPath;
                         }
                         coverPhoto = photoEntry.coverPhoto;
@@ -15076,6 +15215,10 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                     }
                     if (sendPhotoType != SELECT_TYPE_NO_SELECT) {
                         processOpenVideo(currentPathObject, livePhotoVideoOffset, isMuted, start, end, compressQuality, livePhotoTimestampUs);
+                        if (cutRanges != null && cutRangesDurationUs > 0) {
+                            videoTimelineView.setCutRangesUs(cutRanges, cutRangesDurationUs / 1000f);
+                            updateCutPreviewButton();
+                        }
                         if (isDocumentsPicker) {
                             showVideoTimeline(false, animated);
                             videoAvatarTooltip.setVisibility(View.GONE);
@@ -15730,6 +15873,13 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             videoTimelineViewContainer.setTranslationY(pickerView.getTranslationY() - Math.max(0, captionEdit.getEditTextHeight() - dp(46)) * captionEdit.getAlpha());
         }
         videoTimelineViewContainer.setTag(show ? 1 : null);
+        if (cutItem != null) {
+            final boolean showCut = show && sendPhotoType != SELECT_TYPE_AVATAR && sendPhotoType != SELECT_TYPE_STICKER && !sendPhotoTypeIsGif;
+            if ((cutItem.getVisibility() == View.VISIBLE) != showCut) {
+                cutItem.setVisibility(showCut ? View.VISIBLE : View.GONE);
+                itemsLayout.requestLayout();
+            }
+        }
     }
 
     public static TLRPC.FileLocation getFileLocation(ImageLocation location) {
@@ -21437,7 +21587,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 ? (editState.croppedMediaEntities != null && !editState.croppedMediaEntities.isEmpty() ? editState.croppedMediaEntities : null)
                 : (editState.mediaEntities != null && !editState.mediaEntities.isEmpty() ? editState.mediaEntities : null);
         Object paintPath = editState.croppedPaintPath != null ? editState.croppedPaintPath : editState.paintPath;
-        return !isH264Video || videoCutStart != 0 || rotationValue != 0 || resultWidth != originalWidth || resultHeight != originalHeight
+        return !isH264Video || videoCutStart != 0 || videoTimelineView.hasCuts() || rotationValue != 0 || resultWidth != originalWidth || resultHeight != originalHeight
                 || editState.cropState != null || mediaEntities != null || paintPath != null || editState.savedFilterState != null || sendPhotoType == SELECT_TYPE_AVATAR;
     }
 
@@ -21454,7 +21604,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         }
         itemsLayout.requestLayout();
 
-        estimatedDuration = (long) Math.ceil((videoTimelineView.getRightProgress() - videoTimelineView.getLeftProgress()) * videoDuration);
+        updateCutPreviewButton();
+        estimatedDuration = (long) Math.ceil((videoTimelineView.getRightProgress() - videoTimelineView.getLeftProgress() - videoTimelineView.getCutLength()) * videoDuration);
         videoCutStart = videoTimelineView.getLeftProgress();
         videoCutEnd = videoTimelineView.getRightProgress();
 
@@ -21790,6 +21941,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             currentLoadingVideoRunnable = null;
         }
         videoTimelineView.setVideoPath(videoPath, videoPathOffset, start, end, livePhotoTimestampUs);
+        updateCutPreviewButton();
         videoPreviewMessageObject = null;
         muteVideo = muted || sendPhotoType == SELECT_TYPE_AVATAR;
 

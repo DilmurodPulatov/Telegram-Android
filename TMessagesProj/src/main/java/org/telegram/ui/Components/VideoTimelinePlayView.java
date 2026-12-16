@@ -80,6 +80,7 @@ public class VideoTimelinePlayView extends View {
         void onPlayProgressChanged(float progress);
         void didStartDragging(int type);
         void didStopDragging(int type);
+        default void onCutsChanged() {}
     }
 
     public static int TYPE_LEFT = 0;
@@ -93,6 +94,19 @@ public class VideoTimelinePlayView extends View {
     private final Paint cutPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint handlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
+    // Parts cut out of the middle of the video, as sorted, non-overlapping [start, end] pairs in 0..1
+    private final ArrayList<float[]> cuts = new ArrayList<>();
+    private int pressedCut = -1;
+    private boolean pressedCutEnd;
+    private final java.util.Set<float[]> confirmedCuts = new java.util.HashSet<>();
+    private final Paint confirmedFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint confirmedBorder = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint cutFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint cutEdgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint cutStripePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final long DEFAULT_CUT_LENGTH_MS = 2000;
+    private static final long MIN_CUT_LENGTH_MS = 200;
+
     public VideoTimelinePlayView(Context context) {
         super(context);
         whitePaint.setColor(0xffffffff);
@@ -101,6 +115,15 @@ public class VideoTimelinePlayView extends View {
         dimPaint.setColor(0x4d000000);
         cutPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
         handlePaint.setColor(0xff000000);
+        confirmedFill.setColor(0x8cffffff);
+        confirmedBorder.setColor(0xff384a5d);
+        confirmedBorder.setStyle(Paint.Style.STROKE);
+        confirmedBorder.setStrokeWidth(dpf2(1.35f));
+        confirmedBorder.setPathEffect(new android.graphics.DashPathEffect(new float[]{dp(3), dp(3)}, 0));
+        cutFillPaint.setColor(0x42dc001f);
+        cutEdgePaint.setColor(0xffe00033);
+        cutStripePaint.setColor(0xffffffff);
+        cutStripePaint.setStrokeWidth(dpf2(1.5f));
         exclusionRects.add(exclustionRect);
     }
 
@@ -176,6 +199,27 @@ public class VideoTimelinePlayView extends View {
             }
             int additionWidth = dp(16);
             int additionWidthPlay = dp(8);
+            int cutEdgeWidth = dp(12);
+            for (int i = 0; i < cuts.size() && currentMode == MODE_VIDEO; i++) {
+                float[] cut = cuts.get(i);
+                int cutStartX = (int) (width * cut[0]) + dp(12 + 10);
+                int cutEndX = (int) (width * cut[1]) + dp(12 + 10);
+                boolean nearStart = Math.abs(x - cutStartX) <= cutEdgeWidth;
+                boolean nearEnd = Math.abs(x - cutEndX) <= cutEdgeWidth;
+                if (nearStart || nearEnd) {
+                    hideCutMenu();
+                    if(draft!=null && draft!=cut){reopenDraft();return true;}
+                    if(draft==null){begin(cut); if(delegate!=null)delegate.onCutsChanged();}
+                    pressedCut = i;
+                    pressedCutEnd = nearStart && nearEnd ? Math.abs(x - cutEndX) < Math.abs(x - cutStartX) : nearEnd;
+                    pressDx = (int) (x - (pressedCutEnd ? cutEndX : cutStartX));
+                    if (delegate != null) {
+                        delegate.didStartDragging(TYPE_PROGRESS);
+                    }
+                    invalidate();
+                    return true;
+                }
+            }
             if (endX != startX && playX - additionWidthPlay <= x && x <= playX + additionWidthPlay && y >= 0 && y <= getMeasuredHeight()) {
                 if (delegate != null) {
                     delegate.didStartDragging(TYPE_PROGRESS);
@@ -214,7 +258,16 @@ public class VideoTimelinePlayView extends View {
                 return true;
             }
         } else if (event.getAction() == MotionEvent.ACTION_UP || event.getAction() == MotionEvent.ACTION_CANCEL) {
-            if (pressedLeft) {
+            if (pressedCut >= 0) {
+                if (event.getAction() == MotionEvent.ACTION_UP) showCutMenu(cuts.get(pressedCut)); else cancelDraft();
+                pressedCut = -1;
+                if (delegate != null) {
+                    delegate.onCutsChanged();
+                    delegate.didStopDragging(TYPE_PROGRESS);
+                }
+                invalidate();
+                return true;
+            } else if (pressedLeft) {
                 if (delegate != null) {
                     delegate.didStopDragging(TYPE_LEFT);
                 }
@@ -234,7 +287,26 @@ public class VideoTimelinePlayView extends View {
                 return true;
             }
         } else if (event.getAction() == MotionEvent.ACTION_MOVE) {
-            if (pressedPlay) {
+            if (pressedCut >= 0 && pressedCut < cuts.size()) {
+                float[] cut = cuts.get(pressedCut);
+                float value = (x - pressDx - dp(12 + 10)) / (float) width;
+                float minLength = getMinCutLength();
+                if (pressedCutEnd) {
+                    float max = pressedCut + 1 < cuts.size() ? cuts.get(pressedCut + 1)[0] : progressRight;
+                    cut[1] = Utilities.clamp(value, max, cut[0] + minLength);
+                    value = cut[1];
+                } else {
+                    float min = pressedCut > 0 ? cuts.get(pressedCut - 1)[1] : progressLeft;
+                    cut[0] = Utilities.clamp(value, cut[1] - minLength, min);
+                    value = cut[0];
+                }
+                playProgress = value;
+                if (delegate != null) {
+                    delegate.onPlayProgressChanged(playProgress);
+                }
+                invalidate();
+                return true;
+            } else if (pressedPlay) {
                 playX = (int) (x - pressDx);
                 playProgress = (float) (playX - dp(16)) / (float) width;
                 if (playProgress < progressLeft) {
@@ -307,9 +379,15 @@ public class VideoTimelinePlayView extends View {
     public void setVideoPath(String path, long pathOffset, float left, float right, long livePhotoTimestampUs) {
         destroy();
         mediaMetadataRetriever = new MediaMetadataRetriever();
+        sourcePath = pathOffset==0 ? path : null;
         isLivePhoto = pathOffset > 0;
         progressLeft = left;
         progressRight = right;
+        hideCutMenu();
+        clearHistory();
+        confirmedCuts.clear();
+        cuts.clear();
+        pressedCut = -1;
         if (playProgress < progressLeft) {
             playProgress = progressLeft;
         } else if (playProgress > progressRight) {
@@ -449,6 +527,7 @@ public class VideoTimelinePlayView extends View {
     }
 
     public void destroy() {
+        hideCutMenu();
         synchronized (sync) {
             try {
                 if (fd != null) {
@@ -481,7 +560,254 @@ public class VideoTimelinePlayView extends View {
     }
 
     public boolean isDragging() {
-        return pressedPlay;
+        return pressedPlay || pressedCut >= 0;
+    }
+
+    private String sourcePath;
+    private float[] draft, selected;
+    private ArrayList<float[]> before;
+    private final java.util.ArrayDeque<ArrayList<float[]>> undo = new java.util.ArrayDeque<>(), redo = new java.util.ArrayDeque<>();
+    public Runnable previewCuts;
+    public boolean pendingCut() { return draft != null; }
+    public boolean validOutput() {
+        return Math.round((progressRight-progressLeft-getCutLength())*videoLength) >= 200;
+    }
+    public String summary() {
+        long kept = Math.round((progressRight-progressLeft-getCutLength())*videoLength);
+        return CutPanel.time(videoLength)+" → "+CutPanel.time(Math.max(0,kept))+
+            "\nRemoved: "+CutPanel.time(Math.max(0,videoLength-kept))+" · Cuts: "+countEffective();
+    }
+    private int countEffective(){
+        int count=0;
+        for(float[] r:cuts)if(r[0]<progressRight && r[1]>progressLeft)count++;
+        return count;
+    }
+    private ArrayList<float[]> snapshot(){
+        ArrayList<float[]> copy=new ArrayList<>();
+        for(float[] r:cuts)copy.add(r.clone());
+        return copy;
+    }
+    private void clearHistory(){
+        undo.clear(); redo.clear(); before=null; draft=selected=null;
+    }
+    private void changed(){
+        invalidate();
+        if(delegate!=null)delegate.onCutsChanged();
+    }
+    private void loadState(ArrayList<float[]> state){
+        hideCutMenu();
+        cuts.clear(); cuts.addAll(state);
+        confirmedCuts.clear(); confirmedCuts.addAll(cuts);
+        draft=selected=null; before=null;
+        changed();
+    }
+    private void record(ArrayList<float[]> state){
+        undo.push(state);
+        if(undo.size()>60)undo.removeLast();
+        redo.clear();
+    }
+    private void begin(float[] range){
+        before=snapshot(); draft=selected=range;
+        confirmedCuts.remove(range);
+    }
+    private void cancelDraft(){
+        if(before!=null)loadState(before);
+    }
+    private boolean acceptDraft(){
+        if(draft==null)return true;
+        if(!validOutput()){
+            android.widget.Toast.makeText(getContext(),"Keep at least 0.2 seconds of video",0).show();
+            return false;
+        }
+        record(before); before=null;
+        confirmedCuts.add(draft); draft=null;
+        hideCutMenu(); changed(); return true;
+    }
+    void history(boolean forward){
+        if(draft!=null){cancelDraft();return;}
+        java.util.ArrayDeque<ArrayList<float[]>> stack=forward?redo:undo;
+        if(stack.isEmpty())return;
+        (forward?undo:redo).push(snapshot());
+        loadState(stack.pop());
+    }
+    void resetEdits(){
+        cancelDraft();
+        if(!cuts.isEmpty()){record(snapshot());loadState(new ArrayList<>());}
+    }
+    float[] selectedRange(){return selected;}
+    ArrayList<float[]> savedRanges(){
+        ArrayList<float[]> result=new ArrayList<>(cuts);
+        result.remove(selected);
+        return result;
+    }
+    boolean applyTimes(long a,long b){
+        float l=a/(float)videoLength, r=b/(float)videoLength;
+        if(l<progressLeft-.5f/videoLength||r>progressRight+.5f/videoLength)return false;
+        for(float[] other:cuts)if(other!=selected && l<other[1] && r>other[0])return false;
+        if(selected!=null && Math.round(selected[0]*videoLength)==a && Math.round(selected[1]*videoLength)==b)
+            return acceptDraft();
+        ArrayList<float[]> old=snapshot();
+        float[] prior=selected;
+        if(selected!=null)cuts.remove(selected);
+        float[] next={l,r};
+        int i=0;
+        while(i<cuts.size() && cuts.get(i)[0]<l)i++;
+        cuts.add(i,next);
+        if(!validOutput()){
+            cuts.remove(next);
+            if(prior!=null){
+                int j=0;while(j<cuts.size() && cuts.get(j)[0]<prior[0])j++;
+                cuts.add(j,prior);
+            }
+            return false;
+        }
+        record(before!=null?before:old);
+        confirmedCuts.remove(prior); confirmedCuts.add(next);
+        selected=next; draft=null; before=null;
+        changed();return true;
+    }
+    public void tools(){
+        if(videoLength<=0 || previewCuts==null)return;
+        hideCutMenu();
+        new CutPanel(this,sourcePath,videoLength,previewCuts);
+    }
+    public void reopenDraft(){if(draft!=null)showCutMenu(draft);}
+
+
+    private float getMinCutLength() {
+        return videoLength <= 0 ? 0.01f : Math.min(1f, MIN_CUT_LENGTH_MS / (float) videoLength);
+    }
+
+    public boolean hasCuts() {
+        return !cuts.isEmpty();
+    }
+
+    /** Index of the cut that contains {@code progress}, or -1. */
+    public int getCutAt(float progress) {
+        for (int i = 0; i < cuts.size(); i++) {
+            float[] cut = cuts.get(i);
+            if (progress >= cut[0] && progress < cut[1]) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** If {@code progress} is inside a cut, returns where playback should continue, otherwise -1. */
+    public float getCutEndIfInside(float progress) {
+        int index = getCutAt(progress);
+        return index < 0 ? -1 : cuts.get(index)[1];
+    }
+
+    /**
+     * Adds a cut that starts at {@code progress} (or ends at it, if there is no room after it).
+     * Returns its index, or -1 if there is not enough space for a cut there.
+     */
+    public int addCutAt(float progress) {
+        if (videoLength <= 0 || progress < progressLeft || progress > progressRight || getCutAt(progress) >= 0) {
+            return -1;
+        }
+        float length = Math.min(1f, DEFAULT_CUT_LENGTH_MS / (float) videoLength);
+        float minLength = getMinCutLength();
+        int insertAt = 0;
+        while (insertAt < cuts.size() && cuts.get(insertAt)[0] < progress) {
+            insertAt++;
+        }
+        float prevBound = insertAt > 0 ? cuts.get(insertAt - 1)[1] : progressLeft;
+        float nextBound = insertAt < cuts.size() ? cuts.get(insertAt)[0] : progressRight;
+        float start = progress;
+        float end = Math.min(progress + length, nextBound);
+        if (end - start < length) {
+            start = Math.max(prevBound, end - length);
+        }
+        if (end - start < minLength) {
+            return -1;
+        }
+        if(draft!=null)return -1;
+        float[] added={start,end};
+        begin(added);
+        cuts.add(insertAt, added);
+        showCutMenu(cuts.get(insertAt));
+        invalidate();
+        if (delegate != null) {
+            delegate.onCutsChanged();
+        }
+        return insertAt;
+    }
+
+    public void removeCut(int index) {
+        if (index < 0 || index >= cuts.size()) {
+            return;
+        }
+        hideCutMenu();
+        if(draft!=null){cancelDraft();return;}
+        record(snapshot());
+        selected=null;
+        confirmedCuts.remove(cuts.remove(index));
+        invalidate();
+        if (delegate != null) {
+            delegate.onCutsChanged();
+        }
+    }
+
+    public void clearCuts() {
+        hideCutMenu();
+        clearHistory();
+        confirmedCuts.clear();
+        cuts.clear();
+        pressedCut = -1;
+        invalidate();
+    }
+
+    /** Part of [left, right] that is cut out, in 0..1 of the whole video. */
+    public float getCutLength() {
+        float removed = 0;
+        for (int i = 0; i < cuts.size(); i++) {
+            float[] cut = cuts.get(i);
+            float start = Math.max(cut[0], progressLeft);
+            float end = Math.min(cut[1], progressRight);
+            if (end > start) {
+                removed += end - start;
+            }
+        }
+        return removed;
+    }
+
+    /** Cuts inside [left, right] as [start0, end0, start1, end1, ...] in microseconds, or null. */
+    public long[] getCutRangesUs(float durationMs) {
+        ArrayList<Long> result = new ArrayList<>();
+        for (int i = 0; i < cuts.size(); i++) {
+            float[] cut = cuts.get(i);
+            if(cut==draft)continue;
+            float start = Math.max(cut[0], progressLeft);
+            float end = Math.min(cut[1], progressRight);
+            if (end > start) {
+                result.add((long) (start * durationMs * 1000));
+                result.add((long) (end * durationMs * 1000));
+            }
+        }
+        if (result.isEmpty()) {
+            return null;
+        }
+        long[] ranges = new long[result.size()];
+        for (int i = 0; i < ranges.length; i++) {
+            ranges[i] = result.get(i);
+        }
+        return ranges;
+    }
+
+    public void setCutRangesUs(long[] ranges, float durationMs) {
+        hideCutMenu();
+        clearHistory();
+        confirmedCuts.clear();
+        cuts.clear();
+        if (ranges != null && durationMs > 0) {
+            for (int i = 0; i + 1 < ranges.length; i += 2) {
+                cuts.add(new float[] { ranges[i] / 1000f / durationMs, ranges[i + 1] / 1000f / durationMs });
+                confirmedCuts.add(cuts.get(cuts.size() - 1));
+            }
+        }
+        invalidate();
     }
 
     private final AnimatedFloat loopProgress = new AnimatedFloat(0, this, 0, 200, CubicBezierInterpolator.EASE_BOTH);
@@ -624,9 +950,115 @@ public class VideoTimelinePlayView extends View {
         }
         drawProgress(canvas, playProgress, 1f - loopT, whitePaint);
 
+        if (!cuts.isEmpty() && currentMode == MODE_VIDEO) {
+            drawCuts(canvas, px, width, top, end);
+        }
         if (isLivePhoto) {
             drawProgress(canvas, progressPreview, 1f, yellowPaint);
         }
+    }
+
+    private void drawCuts(Canvas canvas, float px, float width, float top, float end) {
+        final float innerWidth = width - dp(10 * 2);
+        canvas.save();
+        clipPath.rewind();
+        AndroidUtilities.rectTmp.set(px, top, px + width, end);
+        clipPath.addRoundRect(AndroidUtilities.rectTmp, dp(6), dp(6), Path.Direction.CW);
+        canvas.clipPath(clipPath);
+        for (float[] cut : cuts) {
+            float left = px + dp(10) + innerWidth * cut[0];
+            float right = px + dp(10) + innerWidth * cut[1];
+            if (confirmedCuts.contains(cut)) {
+                rect3.set(left, top + dpf2(.5f), right, end - dpf2(.5f));
+                canvas.drawRect(rect3, confirmedFill);
+                canvas.drawRect(rect3, confirmedBorder);
+                continue;
+            }
+            canvas.drawRect(left, top, right, end, cutFillPaint);
+            for (float x = left; x < right; x += dp(3)) {
+                float stop = Math.min(right, x + dp(2));
+                canvas.drawRect(x, top, stop, top + dpf2(1), cutEdgePaint);
+                canvas.drawRect(x, end - dpf2(1), stop, end, cutEdgePaint);
+            }
+            for (int side = -1; side <= 1; side += 2) {
+                float edge = side < 0 ? left : right;
+                float center = edge + side * dp(4);
+                rect3.set(center - dp(4), top, center + dp(4), end);
+                canvas.drawRoundRect(rect3, dp(4), dp(4), cutEdgePaint);
+                canvas.drawRect(Math.min(center, edge), top, Math.max(center, edge), end, cutEdgePaint);
+                float mid = (top + end) / 2;
+                canvas.drawRect(center - dpf2(.8f), mid - dp(7), center + dpf2(.8f), mid + dp(7), cutStripePaint);
+            }
+        }
+        canvas.restore();
+    }
+
+    private android.widget.PopupWindow cutMenu;
+
+    private void hideCutMenu() {
+        if (cutMenu != null) {
+            cutMenu.dismiss();
+            cutMenu = null;
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        hideCutMenu();
+        super.onDetachedFromWindow();
+    }
+
+    @Override
+    protected void onVisibilityChanged(android.view.View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility != VISIBLE) hideCutMenu();
+    }
+
+    private void showCutMenu(float[] range) {
+        hideCutMenu();
+        if (!isShown() || getWindowToken() == null) return;
+        android.widget.LinearLayout row = new android.widget.LinearLayout(getContext());
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0xffffffff);
+        bg.setCornerRadius(dp(9));
+        row.setBackground(bg);
+        row.setClipToOutline(true);
+        for (int i = 0; i < 2; i++) {
+            final boolean accept = i == 0;
+            android.widget.TextView button = new android.widget.TextView(getContext());
+            button.setText(accept ? "✓" : "×");
+            button.setContentDescription(getContext().getString(accept ? android.R.string.ok : android.R.string.cancel));
+            button.setTextColor(0xff111111);
+            button.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, accept ? 24 : 30);
+            button.setGravity(android.view.Gravity.CENTER);
+            button.setIncludeFontPadding(false);
+            button.setBackgroundResource(android.R.drawable.list_selector_background);
+            button.setOnClickListener(v -> {
+                if(range!=draft)return;
+                if(accept)acceptDraft();else cancelDraft();
+            });
+            row.addView(button, dp(48), dp(48));
+            if (accept) {
+                android.view.View divider = new android.view.View(getContext());
+                divider.setBackgroundColor(0xffdddddd);
+                row.addView(divider, 1, dp(48));
+            }
+        }
+        android.widget.TextView more = new android.widget.TextView(getContext());
+        more.setText("•••");
+        more.setTextColor(0xff222222);
+        more.setGravity(android.view.Gravity.CENTER);
+        more.setContentDescription("Times, zoom, undo and preview");
+        more.setOnClickListener(v -> tools());
+        row.addView(more,dp(48),dp(48));
+        int w = 3 * dp(48) + 1;
+        int x = dp(22) + Math.round((getWidth() - dp(44)) * (range[0] + range[1]) / 2f);
+        cutMenu = new android.widget.PopupWindow(row, w, dp(48), false);
+        cutMenu.setBackgroundDrawable(bg);
+        cutMenu.setElevation(dp(6));
+        cutMenu.setOutsideTouchable(true);
+        cutMenu.showAsDropDown(this, Math.max(0, Math.min(getWidth() - w, x - w / 2)),
+                -getHeight() - dp(48), android.view.Gravity.LEFT);
     }
 
     private void drawProgress(Canvas canvas, float progress, float scale, Paint paint) {

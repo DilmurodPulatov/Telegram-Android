@@ -8,6 +8,8 @@
 
 package org.telegram.messenger;
 
+import org.telegram.messenger.video.VideoCutRanges;
+
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Matrix;
@@ -44,6 +46,8 @@ public class VideoEditedInfo {
 
     public long startTime;
     public long endTime;
+    // Parts removed from the middle of the video: [start0, end0, start1, end1, ...] in microseconds, see VideoCutRanges
+    public long[] cutRanges;
     public long avatarStartTime = -1;
     public float start;
     public float end;
@@ -444,8 +448,11 @@ public class VideoEditedInfo {
 
     public String getString() {
         String filters;
-        if (avatarStartTime != -1 || filterState != null || paintPath != null || blurPath != null || mediaEntities != null && !mediaEntities.isEmpty() || cropState != null) {
+        if (avatarStartTime != -1 || filterState != null || paintPath != null || blurPath != null || mediaEntities != null && !mediaEntities.isEmpty() || cropState != null || !VideoCutRanges.isEmpty(cutRanges)) {
             int len = 10;
+            if (cutRanges != null) {
+                len += 4 + cutRanges.length * 8;
+            }
             if (filterState != null) {
                 len += 160;
             }
@@ -464,7 +471,7 @@ public class VideoEditedInfo {
                 blurPathBytes = null;
             }
             SerializedData serializedData = new SerializedData(len);
-            serializedData.writeInt32(11);
+            serializedData.writeInt32(12);
             serializedData.writeInt64(avatarStartTime);
             serializedData.writeInt32(originalBitrate);
             if (filterState != null) {
@@ -565,6 +572,14 @@ public class VideoEditedInfo {
                 }
             } else {
                 serializedData.writeInt32(TLRPC.TL_null.constructor);
+            }
+            if (VideoCutRanges.isEmpty(cutRanges)) {
+                serializedData.writeInt32(0);
+            } else {
+                serializedData.writeInt32(cutRanges.length);
+                for (int i = 0; i < cutRanges.length; i++) {
+                    serializedData.writeInt64(cutRanges[i]);
+                }
             }
             filters = Utilities.bytesToHex(serializedData.toByteArray());
             serializedData.cleanup();
@@ -715,6 +730,15 @@ public class VideoEditedInfo {
                                 }
                             }
                         }
+                        if (version >= 12) {
+                            int count = serializedData.readInt32(false);
+                            if (count >= 2 && count % 2 == 0) {
+                                cutRanges = new long[count];
+                                for (int i = 0; i < count; i++) {
+                                    cutRanges[i] = serializedData.readInt64(false);
+                                }
+                            }
+                        }
                         serializedData.cleanup();
                     }
                 } else {
@@ -741,9 +765,9 @@ public class VideoEditedInfo {
             if (!fromCamera) {
                 return true;
             }
-            return !mixedSoundInfos.isEmpty() || mediaEntities != null || paintPath != null || blurPath != null || filterState != null || (cropState != null && !cropState.isEmpty()) || startTime > 0 || endTime != -1 && endTime != estimatedDuration || originalHeight != resultHeight || originalWidth != resultWidth;
+            return !mixedSoundInfos.isEmpty() || mediaEntities != null || paintPath != null || blurPath != null || filterState != null || (cropState != null && !cropState.isEmpty()) || startTime > 0 || endTime != -1 && endTime != estimatedDuration || !VideoCutRanges.isEmpty(cutRanges) || originalHeight != resultHeight || originalWidth != resultWidth;
         }
-        return !mixedSoundInfos.isEmpty() || mediaEntities != null || paintPath != null || blurPath != null || filterState != null || cropState != null || !roundVideo || startTime > 0 || endTime != -1 && endTime != estimatedDuration;
+        return !mixedSoundInfos.isEmpty() || mediaEntities != null || paintPath != null || blurPath != null || filterState != null || cropState != null || !roundVideo || startTime > 0 || endTime != -1 && endTime != estimatedDuration || !VideoCutRanges.isEmpty(cutRanges);
     }
 
     public boolean canAutoPlaySourceVideo() {

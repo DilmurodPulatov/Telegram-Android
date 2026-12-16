@@ -11301,6 +11301,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             if (videoEditedInfo != null) {
                                 muted = videoEditedInfo.muted;
                                 originalPath += videoEditedInfo.estimatedDuration + "_" + videoEditedInfo.startTime + "_" + videoEditedInfo.endTime + (videoEditedInfo.muted ? "_m" : "");
+                                if (videoEditedInfo.cutRanges != null && videoEditedInfo.cutRanges.length > 0) {
+                                    originalPath += "_cuts_" + java.util.Arrays.toString(videoEditedInfo.cutRanges);
+                                }
                                 if (videoEditedInfo.resultWidth != videoEditedInfo.originalWidth) {
                                     originalPath += "_" + videoEditedInfo.resultWidth;
                                 }
@@ -12142,6 +12145,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 if (videoEditedInfo != null) {
                     if (!isRound) {
                         originalPath += videoEditedInfo.estimatedDuration + "_" + videoEditedInfo.startTime + "_" + videoEditedInfo.endTime + (videoEditedInfo.muted ? "_m" : "");
+                        if (videoEditedInfo.cutRanges != null && videoEditedInfo.cutRanges.length > 0) {
+                            originalPath += "_cuts_" + java.util.Arrays.toString(videoEditedInfo.cutRanges);
+                        }
                         if (videoEditedInfo.resultWidth != videoEditedInfo.originalWidth) {
                             originalPath += "_" + videoEditedInfo.resultWidth;
                         }

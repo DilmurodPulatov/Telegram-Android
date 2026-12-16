@@ -5,6 +5,7 @@ import android.util.Log;
 import org.telegram.messenger.video.AudioBufferConverter;
 import org.telegram.messenger.video.AudioConversions;
 import org.telegram.messenger.video.AudioDecoder;
+import org.telegram.messenger.video.VideoCutRanges;
 
 import java.io.IOException;
 import java.nio.ShortBuffer;
@@ -24,6 +25,7 @@ public class GeneralAudioInput extends AudioInput {
 
     private ShortBuffer buffer;
     private boolean hasRemaining;
+    private long[] cutRanges;
 
     public GeneralAudioInput(String sourcePath) throws IOException {
         decoder = new AudioDecoder(sourcePath);
@@ -77,6 +79,11 @@ public class GeneralAudioInput extends AudioInput {
     @Override
     public int getChannelCount() {
         return decoder.getChannelCount();
+    }
+
+    /** Parts of the source audio to skip, see {@link VideoCutRanges}. */
+    public void setCutRanges(long[] cutRanges) {
+        this.cutRanges = VideoCutRanges.isEmpty(cutRanges) ? null : cutRanges;
     }
 
     public void setStartOffsetUs(long startOffsetUs) {
@@ -135,8 +142,17 @@ public class GeneralAudioInput extends AudioInput {
     private void decode() {
         if (buffer == null || buffer.remaining() <= 0) {
             AudioDecoder.DecodedBufferData audioData = decoder.decode();
+            ShortBuffer inputBuffer = null;
+            while (audioData.index >= 0) {
+                inputBuffer = audioData.byteBuffer.asShortBuffer();
+                if (cutRanges == null) break;
+                inputBuffer = VideoCutRanges.keepPcm(inputBuffer, Math.max(getStartTimeUs(), audioData.presentationTimeUs),
+                        decoder.getSampleRate(), decoder.getChannelCount(), cutRanges);
+                if (inputBuffer.hasRemaining()) break;
+                decoder.releaseOutputBuffer(audioData.index);
+                audioData = decoder.decode();
+            }
             if (audioData.index >= 0) {
-                final ShortBuffer inputBuffer = audioData.byteBuffer.asShortBuffer();
                 buffer = audioBufferConverter.convert(
                     inputBuffer,
                     decoder.getSampleRate(), decoder.getChannelCount(),

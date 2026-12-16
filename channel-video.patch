@@ -1,0 +1,146 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+index 64cc01d7f..df0e743a7 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -21157,6 +21157,53 @@ public class ChatActivity extends BaseFragment implements
+             showDialog(builder.create());
+             return;
+         }
++        final File source = file;
++        if (!canCutPostVideo(object) || getContext() == null) {
++            editLocalVideoOrPhoto(object, source, false);
++            return;
++        }
++        final File backup = new File(getContext().getCacheDir(), "video-original-" +
++                getUserConfig().getClientUserId() + "-" + object.getDialogId() + "-" + object.getId() + ".mp4");
++        final boolean available = backup.isFile() && backup.length() > 0;
++        AlertDialog.Builder choice = new AlertDialog.Builder(getContext(), themeDelegate);
++        choice.setTitle(available ? "Choose video" : "Keep original video?");
++        choice.setMessage(available ? "Restore opens the first saved copy for review. Save in the editor to replace the post."
++                : "Keep a temporary copy on this phone (" + AndroidUtilities.formatFileSize(source.length()) +
++                ") to restore later. Clearing the cache or running low on space can remove it.");
++        choice.setNegativeButton(available ? "Edit current" : "Edit without copy",
++                (dialog, which) -> editLocalVideoOrPhoto(object, source, false));
++        choice.setPositiveButton(available ? "Restore original" : "Keep and edit", (dialog, which) -> {
++            if (available) {
++                editLocalVideoOrPhoto(object, backup, true);
++                return;
++            }
++            android.widget.Toast.makeText(getContext(), "Saving local copy…", 0).show();
++            Utilities.globalQueue.postRunnable(() -> {
++                boolean copied = false;
++                File temp = null;
++                try {
++                    temp = File.createTempFile("cut-", ".tmp", backup.getParentFile());
++                    copied = source.length() > 0 && source.length() < temp.getUsableSpace() - 16777216L
++                            && AndroidUtilities.copyFile(source, temp) && temp.length() == source.length()
++                            && !backup.exists() && temp.renameTo(backup);
++                } catch (Exception error) {
++                    FileLog.e(error);
++                } finally {
++                    if (temp != null && !copied) temp.delete();
++                }
++                final boolean saved = copied;
++                AndroidUtilities.runOnUIThread(() -> {
++                    if (editingMessageObject != object || getContext() == null) return;
++                    if (saved) editLocalVideoOrPhoto(object, source, false);
++                    else android.widget.Toast.makeText(getContext(), "Copy failed. Check free storage or edit without a copy.", 1).show();
++                });
++            });
++        });
++        showDialog(choice.create());
++    }
++
++    private void editLocalVideoOrPhoto(MessageObject object, File file, boolean restoring) {
++        if (editingMessageObject != object || getParentActivity() == null || !file.isFile()) return;
+         PhotoViewer.getInstance().setParentActivity(this, themeDelegate);
+         final ArrayList<Object> photos = new ArrayList<>();
+         final MediaController.PhotoEntry entry = new MediaController.PhotoEntry(0, 0, 0, file.getAbsolutePath(), 0, object.isVideo(), 0, 0, 0);
+@@ -21178,6 +21225,18 @@ public class ChatActivity extends BaseFragment implements
+                 if (editingMessageObject != object) {
+                     return;
+                 }
++                if (restoring) {
++                    AlertDialog.Builder restore = new AlertDialog.Builder(getContext(), themeDelegate);
++                    restore.setTitle("Replace post video?");
++                    restore.setMessage("Use the saved original with any edits you just made.");
++                    restore.setNegativeButton("Cancel", null);
++                    restore.setPositiveButton("Replace", (dialog, which) -> {
++                        if (editingMessageObject == object && canCutPostVideo(object) && file.isFile())
++                            sendMedia(entry, videoEditedInfo, notify, scheduleDate, 0, forceDocument, 0);
++                    });
++                    ChatActivity.this.showDialog(restore.create());
++                    return;
++                }
+                 if (entry.isCropped || entry.isPainted || entry.isFiltered || videoEditedInfo != null) {
+                     sendMedia(entry, videoEditedInfo, notify, scheduleDate, 0, forceDocument, 0);
+                 } else {
+@@ -34743,7 +34802,19 @@ public class ChatActivity extends BaseFragment implements
+         startEditingMessageObject(messageObject, false);
+     }
+ 
++    private static final int OPTION_CUT_POST_VIDEO = 901;
++
++    private boolean canCutPostVideo(MessageObject post) {
++        return post != null && currentChat != null && ChatObject.isChannelAndNotMegaGroup(currentChat)
++                && !post.scheduled && post.isVideo() && !post.isRoundVideo()
++                && post.canEditMessage(currentChat) && post.canEditMedia() && !post.needResendWhenEdit();
++    }
++
+     private void startEditingMessageObject(MessageObject messageObject, boolean asSuggestion) {
++        startEditingMessageObject(messageObject, asSuggestion, false);
++    }
++
++    private void startEditingMessageObject(MessageObject messageObject, boolean asSuggestion, boolean openVideo) {
+         if (messageObject == null || getParentActivity() == null) {
+             return;
+         }
+@@ -34800,6 +34871,8 @@ public class ChatActivity extends BaseFragment implements
+                         chatActivityEnterView.setEditingMessageObject(null, null, false);
+                         hideFieldPanel(true);
+                     }
++                } else if (openVideo && editingMessageObject == messageObject && getParentActivity() != null && getContext() != null) {
++                    openEditingMessageInPhotoEditor();
+                 }
+             }));
+         } else {
+@@ -35460,6 +35533,15 @@ public class ChatActivity extends BaseFragment implements
+                 chatActivityEnterView.addRecentGif(document);
+                 break;
+             }
++            case OPTION_CUT_POST_VIDEO: {
++                if (canCutPostVideo(selectedObject)) {
++                    startEditingMessageObject(selectedObject, false, true);
++                }
++                selectedObject = null;
++                selectedObjectGroup = null;
++                selectedObjectToEditCaption = null;
++                break;
++            }
+             case OPTION_SUGGESTION_EDIT_MESSAGE:
+             case OPTION_EDIT: {
+                 if (selectedObjectToEditCaption != null) {
+@@ -47369,6 +47451,11 @@ public class ChatActivity extends BaseFragment implements
+                     items.add(LocaleController.getString(R.string.Edit));
+                     options.add(OPTION_EDIT);
+                     icons.add(R.drawable.msg_edit);
++                    if (canCutPostVideo(selectedObject)) {
++                        items.add(LocaleController.getString(R.string.AccDescrVideoCut));
++                        options.add(OPTION_CUT_POST_VIDEO);
++                        icons.add(R.drawable.media_cut);
++                    }
+                 }
+                 if (ChatObject.isMonoForum(currentChat) && selectedObject.getGroupId() == 0 && selectedObjectGroup == null && message != null && message.messageOwner != null && message.messageOwner.suggested_post == null && message.messageOwner.action == null) {
+                     items.add(LocaleController.getString(R.string.EditOfferAdd));
+@@ -47734,6 +47821,11 @@ public class ChatActivity extends BaseFragment implements
+                     items.add(LocaleController.getString(R.string.Edit));
+                     options.add(OPTION_EDIT);
+                     icons.add(R.drawable.msg_edit);
++                    if (canCutPostVideo(selectedObject)) {
++                        items.add(LocaleController.getString(R.string.AccDescrVideoCut));
++                        options.add(OPTION_CUT_POST_VIDEO);
++                        icons.add(R.drawable.media_cut);
++                    }
+                 }
+                 if (ChatObject.isMonoForum(currentChat) && selectedObject.getGroupId() == 0 && selectedObjectGroup == null && message != null && message.messageOwner != null && message.messageOwner.suggested_post == null && message.messageOwner.action == null) {
+                     items.add(LocaleController.getString(R.string.EditOfferAdd));

@@ -5124,6 +5124,11 @@
     <string name="AccDescrMyLocation">My location</string>
     <string name="AccDescrLocationNotify">Notify when in range</string>
     <string name="AccDescrVideoQuality">Video quality</string>
+    <string name="VideoCutPreviewAction">Preview</string>
+    <string name="AccDescrVideoCut">Cut out a part</string>
+    <string name="VideoCutHint">Drag the red edges to choose the part to remove. Tap ✂ inside it to bring it back.</string>
+    <string name="VideoCutNoRoom">There is no room for another cut here.</string>
+    <string name="VideoCutRestored">Part restored.</string>
     <string name="AccDescrAspectRatio">Aspect ratio</string>
     <string name="AccDescrMsgRead">Seen</string>
     <string name="AccDescrMsgUnread">Not seen</string>

@@ -90,6 +90,7 @@ import org.telegram.messenger.chromecast.ChromecastFileServer;
 import org.telegram.messenger.chromecast.ChromecastMedia;
 import org.telegram.messenger.chromecast.ChromecastMediaVariations;
 import org.telegram.messenger.video.MediaCodecVideoConvertor;
+import org.telegram.messenger.video.VideoCutRanges;
 import org.telegram.messenger.voip.VoIPService;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.InputSerializedData;
@@ -6957,6 +6958,11 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
         } else {
             duration = info.originalDuration;
         }
+        if (!VideoCutRanges.isEmpty(info.cutRanges)) {
+            long from = startTime > 0 ? startTime : 0;
+            long to = endTime > 0 ? endTime : info.originalDuration;
+            duration -= VideoCutRanges.removedBetween(info.cutRanges, from, to);
+        }
 
         if (framerate == 0) {
             framerate = 25;
@@ -6975,7 +6981,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
         }
 
         boolean needCompress = avatarStartTime != -1 || info.cropState != null || info.mediaEntities != null || info.paintPath != null || info.filterState != null ||
-                resultWidth != originalWidth || resultHeight != originalHeight || rotationValue != 0 || info.roundVideo || startTime != -1 || !info.mixedSoundInfos.isEmpty();
+                resultWidth != originalWidth || resultHeight != originalHeight || rotationValue != 0 || info.roundVideo || startTime != -1 || !info.mixedSoundInfos.isEmpty() || !VideoCutRanges.isEmpty(info.cutRanges);
 
 
         SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("videoconvert", Activity.MODE_PRIVATE);

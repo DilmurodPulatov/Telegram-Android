@@ -53,6 +53,9 @@ public class MediaCodecVideoConvertor {
     // Set after a failed conversion to retry without the codec speedups, which some devices reject.
     private boolean legacyCodecSetup;
 
+    // Parts of the source video to remove, see VideoCutRanges. Read by DecoderFeeder.
+    private volatile long[] activeCutRanges;
+
     public boolean convertVideo(ConvertVideoParams convertVideoParams) {
         if (convertVideoParams.isSticker) {
             return WebmEncoder.convert(convertVideoParams, 0);
@@ -100,6 +103,8 @@ public class MediaCodecVideoConvertor {
         float volume = convertVideoParams.volume;
         boolean isStory = convertVideoParams.isStory;
         StoryEntry.HDRInfo hdrInfo = convertVideoParams.hdrInfo;
+        final long[] cutRanges = VideoCutRanges.isEmpty(convertVideoParams.cutRanges) ? null : convertVideoParams.cutRanges;
+        activeCutRanges = cutRanges;
 
         FileLog.d("convertVideoInternal original=" + originalWidth + "x" + originalHeight + "  result=" + resultWidth + "x" + resultHeight + " " + avatarStartTime);
         long time = System.currentTimeMillis();
@@ -560,7 +565,7 @@ public class MediaCodecVideoConvertor {
 
                             if (audioIndex >= 0) {
                                 MediaFormat audioFormat = extractor.getTrackFormat(audioIndex);
-                                copyAudioBuffer = Math.abs(volume - 1f) < 0.001f && (convertVideoParams.soundInfos.isEmpty() && audioFormat.getString(MediaFormat.KEY_MIME).equals(MediaController.AUDIO_MIME_TYPE) || audioFormat.getString(MediaFormat.KEY_MIME).equals("audio/mpeg"));
+                                copyAudioBuffer = cutRanges == null && Math.abs(volume - 1f) < 0.001f && (convertVideoParams.soundInfos.isEmpty() && audioFormat.getString(MediaFormat.KEY_MIME).equals(MediaController.AUDIO_MIME_TYPE) || audioFormat.getString(MediaFormat.KEY_MIME).equals("audio/mpeg"));
 
                                 if (audioFormat.getString(MediaFormat.KEY_MIME).equals("audio/unknown")) {
                                     audioIndex = -1;
@@ -595,6 +600,7 @@ public class MediaCodecVideoConvertor {
                                             mainInput.setStartTimeUs(startTime);
                                         }
                                         mainInput.setVolume(volume);
+                                        mainInput.setCutRanges(cutRanges);
                                         audioInputs.add(mainInput);
                                         applyAudioInputs(convertVideoParams.soundInfos, audioInputs);
 
@@ -673,7 +679,15 @@ public class MediaCodecVideoConvertor {
                                             info.size = 0;
                                             inputDone = true;
                                         }
-                                        if (info.size > 0 && (endTime < 0 || info.presentationTimeUs < endTime)) {
+                                        final long audioSourcePts = info.presentationTimeUs;
+                                        if (cutRanges != null && info.size > 0) {
+                                            if (VideoCutRanges.isCut(cutRanges, audioSourcePts)) {
+                                                info.size = 0;
+                                            } else {
+                                                info.presentationTimeUs -= VideoCutRanges.removedBefore(cutRanges, audioSourcePts);
+                                            }
+                                        }
+                                        if (info.size > 0 && (endTime < 0 || audioSourcePts < endTime)) {
                                             info.offset = 0;
                                             info.flags = extractor.getSampleFlags();
                                             long availableSize = muxer.writeSampleData(audioTrackIndex, audioBuffer, info, false);
@@ -811,6 +825,13 @@ public class MediaCodecVideoConvertor {
                                                 decoderDone = true;
                                                 doRender = false;
                                                 info.flags |= MediaCodec.BUFFER_FLAG_END_OF_STREAM;
+                                            }
+                                            if (cutRanges != null && avatarStartTime < 0 && (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0) {
+                                                if (VideoCutRanges.isCut(cutRanges, originalPresentationTime)) {
+                                                    doRender = false;
+                                                } else {
+                                                    info.presentationTimeUs -= VideoCutRanges.removedBefore(cutRanges, originalPresentationTime);
+                                                }
                                             }
                                             boolean flushed = false;
                                             if (avatarStartTime >= 0 && (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 && Math.abs(avatarStartTime - startTime) > 1000000 / framerate) {
@@ -1159,7 +1180,15 @@ public class MediaCodecVideoConvertor {
                         }
                         info.presentationTimeUs = extractor.getSampleTime();
                         extractor.advance();
-                        if (info.size > 0 && (endTime < 0 || info.presentationTimeUs < endTime)) {
+                        final long audioSourcePts = info.presentationTimeUs;
+                        if (activeCutRanges != null && info.size > 0) {
+                            if (VideoCutRanges.isCut(activeCutRanges, audioSourcePts)) {
+                                info.size = 0;
+                            } else {
+                                info.presentationTimeUs -= VideoCutRanges.removedBefore(activeCutRanges, audioSourcePts);
+                            }
+                        }
+                        if (info.size > 0 && (endTime < 0 || audioSourcePts < endTime)) {
                             info.offset = 0;
                             info.flags = extractor.getSampleFlags();
                             synchronized (muxer) {
@@ -1770,6 +1799,7 @@ public class MediaCodecVideoConvertor {
         boolean isSticker;
         CollageLayout collage;
         ArrayList<VideoEditedInfo.Part> collageParts;
+        long[] cutRanges;
 
         private ConvertVideoParams() {
 
@@ -1825,6 +1855,7 @@ public class MediaCodecVideoConvertor {
             params.isSticker = info.isSticker;
             params.collage = info.collage;
             params.collageParts = info.collageParts;
+            params.cutRanges = info.cutRanges;
             return params;
         }
     }

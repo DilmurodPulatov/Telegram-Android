@@ -81,6 +81,7 @@ public class VideoEncodingService extends Service implements NotificationCenter.
         }
         NotificationManagerCompat.from(ApplicationLoader.applicationContext).cancel(4);
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.fileUploadProgressChanged);
+            NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.fileNewChunkAvailable);
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.fileUploadFailed);
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.fileUploaded);
         currentMessage = null;
@@ -91,14 +92,23 @@ public class VideoEncodingService extends Service implements NotificationCenter.
 
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
-        if (id == NotificationCenter.fileUploadProgressChanged) {
+        if (id == NotificationCenter.fileNewChunkAvailable) {
+            if(account==currentAccount && currentPath!=null && currentPath.equals(args[1]) && builder!=null){
+                int pct=Math.min(100,Math.max(0,Math.round((Float)args[4]*100)));
+                builder.setContentText(LocaleController.getString(R.string.ConvertingVideo)+" · "+pct+"%");
+                builder.setProgress(100,pct,false);
+                updateNotification();
+            }
+        } else if (id == NotificationCenter.fileUploadProgressChanged) {
             String fileName = (String) args[0];
             if (account == currentAccount && currentPath != null && currentPath.equals(fileName)) {
                 Long loadedSize = (Long) args[1];
                 Long totalSize = (Long) args[2];
+                if(totalSize<=0 || loadedSize<0)return;
                 float progress = Math.min(1f, loadedSize / (float) totalSize);
                 Boolean enc = (Boolean) args[3];
                 int currentProgress = (int) (progress * 100);
+                builder.setContentText(LocaleController.getString(R.string.SendingVideo)+" · "+currentProgress+"%");
                 builder.setProgress(100, currentProgress, currentProgress == 0);
                 updateNotification();
             }
@@ -183,6 +193,7 @@ public class VideoEncodingService extends Service implements NotificationCenter.
         }
         if (currentMessage != null) {
             NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.fileUploadProgressChanged);
+            NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.fileNewChunkAvailable);
             NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.fileUploadFailed);
             NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.fileUploaded);
         }
@@ -191,6 +202,7 @@ public class VideoEncodingService extends Service implements NotificationCenter.
         currentAccount = message.currentAccount;
         currentPath = message.messageObject.messageOwner.attachPath;
         NotificationCenter.getInstance(currentAccount).addObserver(this, NotificationCenter.fileUploadProgressChanged);
+            NotificationCenter.getInstance(currentAccount).addObserver(this, NotificationCenter.fileNewChunkAvailable);
         NotificationCenter.getInstance(currentAccount).addObserver(this, NotificationCenter.fileUploadFailed);
         NotificationCenter.getInstance(currentAccount).addObserver(this, NotificationCenter.fileUploaded);
         if (isRunning()) {
