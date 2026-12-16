@@ -1,13 +1,28 @@
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
-index 64cc01d7f..df0e743a7 100644
+index 64cc01d7f..dceea3f28 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
-@@ -21157,6 +21157,53 @@ public class ChatActivity extends BaseFragment implements
+@@ -21124,6 +21124,10 @@ public class ChatActivity extends BaseFragment implements
+     }
+ 
+     private void openEditingMessageInPhotoEditor() {
++        openEditingMessageInPhotoEditor(false);
++    }
++
++    private void openEditingMessageInPhotoEditor(boolean openCut) {
+         if (editingMessageObject == null || !editingMessageObject.canEditMedia() || editingMessageObjectReqId != 0) {
+             return;
+         }
+@@ -21157,6 +21161,61 @@ public class ChatActivity extends BaseFragment implements
              showDialog(builder.create());
              return;
          }
 +        final File source = file;
-+        if (!canCutPostVideo(object) || getContext() == null) {
++        if (openCut) {
++            if (canCutPostVideo(object)) editLocalVideoOrPhoto(object, source, false, true);
++            return;
++        }
++        if (!canCutPostVideo(object) || currentChat == null || !ChatObject.isChannelAndNotMegaGroup(currentChat) || getContext() == null) {
 +            editLocalVideoOrPhoto(object, source, false);
 +            return;
 +        }
@@ -52,11 +67,31 @@ index 64cc01d7f..df0e743a7 100644
 +    }
 +
 +    private void editLocalVideoOrPhoto(MessageObject object, File file, boolean restoring) {
++        editLocalVideoOrPhoto(object, file, restoring, false);
++    }
++
++    private void editLocalVideoOrPhoto(MessageObject object, File file, boolean restoring, boolean openCut) {
 +        if (editingMessageObject != object || getParentActivity() == null || !file.isFile()) return;
          PhotoViewer.getInstance().setParentActivity(this, themeDelegate);
          final ArrayList<Object> photos = new ArrayList<>();
          final MediaController.PhotoEntry entry = new MediaController.PhotoEntry(0, 0, 0, file.getAbsolutePath(), 0, object.isVideo(), 0, 0, 0);
-@@ -21178,6 +21225,18 @@ public class ChatActivity extends BaseFragment implements
+@@ -21168,6 +21227,15 @@ public class ChatActivity extends BaseFragment implements
+         }
+         photos.add(entry);
+         PhotoViewer.getInstance().openPhotoForSelect(photos, 0, 2, false, new PhotoViewer.EmptyPhotoViewerProvider() {
++            private boolean pendingCutOpen = openCut;
++
++            @Override
++            public boolean consumeCutShortcut() {
++                boolean pending = pendingCutOpen;
++                pendingCutOpen = false;
++                return pending;
++            }
++
+             @Override
+             public PhotoViewer.PlaceProviderObject getPlaceForPhoto(MessageObject messageObject, TLRPC.FileLocation fileLocation, int index, boolean needPreview, boolean closing) {
+                 return ChatActivity.this.getPlaceForPhoto(object, null, index, needPreview, true);
+@@ -21178,6 +21246,18 @@ public class ChatActivity extends BaseFragment implements
                  if (editingMessageObject != object) {
                      return;
                  }
@@ -75,14 +110,26 @@ index 64cc01d7f..df0e743a7 100644
                  if (entry.isCropped || entry.isPainted || entry.isFiltered || videoEditedInfo != null) {
                      sendMedia(entry, videoEditedInfo, notify, scheduleDate, 0, forceDocument, 0);
                  } else {
-@@ -34743,7 +34802,19 @@ public class ChatActivity extends BaseFragment implements
+@@ -33490,6 +33570,11 @@ public class ChatActivity extends BaseFragment implements
+                     ActionBarMenuSubItem cell = new ActionBarMenuSubItem(getParentActivity(), a == 0, a == N - 1, themeDelegate);
+                     cell.setMinimumWidth(AndroidUtilities.dp(200));
+                     cell.setTextAndIcon(items.get(a), icons.get(a));
++                    if (option == OPTION_CUT_POST_VIDEO) {
++                        int blue = getThemedColor(Theme.key_windowBackgroundWhiteBlueText);
++                        cell.setColors(blue, blue);
++                        cell.setSelectorColor(Theme.multAlpha(blue, .16f));
++                    }
+ 
+ 
+                     if (option == OPTION_WELCOME_REVERT) {
+@@ -34743,7 +34828,19 @@ public class ChatActivity extends BaseFragment implements
          startEditingMessageObject(messageObject, false);
      }
  
 +    private static final int OPTION_CUT_POST_VIDEO = 901;
 +
 +    private boolean canCutPostVideo(MessageObject post) {
-+        return post != null && currentChat != null && ChatObject.isChannelAndNotMegaGroup(currentChat)
++        return post != null && post.messageOwner != null && post.messageOwner.rich_message == null
 +                && !post.scheduled && post.isVideo() && !post.isRoundVideo()
 +                && post.canEditMessage(currentChat) && post.canEditMedia() && !post.needResendWhenEdit();
 +    }
@@ -95,16 +142,16 @@ index 64cc01d7f..df0e743a7 100644
          if (messageObject == null || getParentActivity() == null) {
              return;
          }
-@@ -34800,6 +34871,8 @@ public class ChatActivity extends BaseFragment implements
+@@ -34800,6 +34897,8 @@ public class ChatActivity extends BaseFragment implements
                          chatActivityEnterView.setEditingMessageObject(null, null, false);
                          hideFieldPanel(true);
                      }
 +                } else if (openVideo && editingMessageObject == messageObject && getParentActivity() != null && getContext() != null) {
-+                    openEditingMessageInPhotoEditor();
++                    openEditingMessageInPhotoEditor(true);
                  }
              }));
          } else {
-@@ -35460,6 +35533,15 @@ public class ChatActivity extends BaseFragment implements
+@@ -35460,6 +35559,15 @@ public class ChatActivity extends BaseFragment implements
                  chatActivityEnterView.addRecentGif(document);
                  break;
              }
@@ -120,7 +167,7 @@ index 64cc01d7f..df0e743a7 100644
              case OPTION_SUGGESTION_EDIT_MESSAGE:
              case OPTION_EDIT: {
                  if (selectedObjectToEditCaption != null) {
-@@ -47369,6 +47451,11 @@ public class ChatActivity extends BaseFragment implements
+@@ -47369,6 +47477,11 @@ public class ChatActivity extends BaseFragment implements
                      items.add(LocaleController.getString(R.string.Edit));
                      options.add(OPTION_EDIT);
                      icons.add(R.drawable.msg_edit);
@@ -132,7 +179,7 @@ index 64cc01d7f..df0e743a7 100644
                  }
                  if (ChatObject.isMonoForum(currentChat) && selectedObject.getGroupId() == 0 && selectedObjectGroup == null && message != null && message.messageOwner != null && message.messageOwner.suggested_post == null && message.messageOwner.action == null) {
                      items.add(LocaleController.getString(R.string.EditOfferAdd));
-@@ -47734,6 +47821,11 @@ public class ChatActivity extends BaseFragment implements
+@@ -47734,6 +47847,11 @@ public class ChatActivity extends BaseFragment implements
                      items.add(LocaleController.getString(R.string.Edit));
                      options.add(OPTION_EDIT);
                      icons.add(R.drawable.msg_edit);

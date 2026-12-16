@@ -3206,6 +3206,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         boolean loadMore();
         CharSequence getTitleFor(int index);
         CharSequence getSubtitleFor(int index);
+        default boolean consumeCutShortcut() { return false; }
+
         MessageObject getEditingMessageObject();
         void onCaptionChanged(CharSequence caption);
         boolean closeKeyboard();
@@ -15358,9 +15360,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                             compressItem.setVisibility(View.GONE);
                         } else {
                             showVideoTimeline(!isLivePhoto, animated);
-                            if (!isLivePhoto && sendPhotoType == 2 && placeProvider != null
-                                    && placeProvider.getEditingMessageObject() != null
-                                    && placeProvider.getEditingMessageObject().isVideo()) {
+                            if (!isLivePhoto && sendPhotoType == 2 && placeProvider != null && placeProvider.consumeCutShortcut()) {
                                 openCutWorkspace();
                             }
                             if (sendPhotoType != SELECT_TYPE_AVATAR && sendPhotoType != SELECT_TYPE_STICKER) {
