@@ -4593,6 +4593,52 @@ public class AlertsCreator {
         linearLayout.addView(minutePicker, LayoutHelper.createLinear(0, 54 * 5, 0.3f));
         minutePicker.setOnValueChangedListener(onValueChangeListener);
 
+        // An explicit date (rescheduling) always takes precedence over this chat's default.
+        if (currentDate <= 0 && dialogId != 0 && selfUserId != 0 && TextUtils.isEmpty(forcedTitle)) {
+            SharedPreferences settings = MessagesController.getMainSettings(UserConfig.selectedAccount);
+            String timeKey = "msgram_schedule_" + selfUserId + "_" + dialogId;
+            int saved = settings.getInt(timeKey, -1);
+            if (saved >= 0 && saved < 1440) {
+                Calendar now = Calendar.getInstance();
+                dayPicker.setValue(ScheduleClock.dayOffset(now, saved));
+                hourPicker.setValue(saved / 60);
+                minutePicker.setValue(saved % 60);
+            }
+            TextView lock = new TextView(context);
+            lock.setGravity(Gravity.CENTER);
+            lock.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+            lock.setCompoundDrawablePadding(dp(8));
+            lock.setPadding(dp(16), 0, dp(16), 0);
+            String lang = LocaleController.getInstance().getCurrentLocale().getLanguage();
+            Runnable renderLock = () -> {
+                int value = settings.getInt(timeKey, -1);
+                boolean pinned = value >= 0 && value < 1440;
+                int color = pinned ? Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider)
+                        : Theme.multAlpha(datePickerColors.textColor, .7f);
+                String title = "uz".equals(lang) ? (pinned ? "Saqlangan vaqt" : "Vaqtni eslab qolish")
+                        : "ru".equals(lang) ? (pinned ? "Время сохранено" : "Запомнить время")
+                        : (pinned ? "Saved time" : "Remember time");
+                lock.setText(pinned ? title + String.format(java.util.Locale.US, "  %02d:%02d", value / 60, value % 60) : title);
+                lock.setSelected(pinned);
+                lock.setTextColor(color);
+                android.graphics.drawable.Drawable icon = context.getDrawable(pinned ? R.drawable.wallet_comment_locked : R.drawable.wallet_comment_unlocked).mutate();
+                icon.setTint(color);
+                lock.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, null, null, null);
+                lock.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(22), Theme.multAlpha(color, .09f), Theme.multAlpha(color, .18f)));
+            };
+            lock.setOnClickListener(v -> {
+                if (lock.isSelected()) {
+                    settings.edit().remove(timeKey).apply();
+                } else {
+                    settings.edit().putInt(timeKey, hourPicker.getValue() * 60 + minutePicker.getValue()).apply();
+                }
+                renderLock.run();
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+            });
+            renderLock.run();
+            container.addView(lock, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, 48, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 6));
+        }
+
         if (currentDate > 0 && currentDate != 0x7FFFFFFE) {
             currentDate *= 1000;
             calendar.setTimeInMillis(System.currentTimeMillis());
